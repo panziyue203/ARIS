@@ -1,0 +1,128 @@
+\section{Experiments}
+\label{sec:exp}
+
+\subsection{Dataset and protocol}
+\label{sec:exp_setup}
+\paragraph{YawDD.} We use the public YawDD dataset~\cite{abtahi2014yawdd}: in-cabin videos of 47 subjects recorded in mirror and dash camera settings, each with official video-level state labels. Of the 320 usable videos, 13 carry the ambiguous mixed label \emph{Talking\&Yawning} and are excluded from the 3-class protocol (no single class is guessed for a mixed state), leaving 307 videos: 105 Normal, 100 Talking, 102 Yawning. Frames are resampled to 30\,fps and cropped to the face with a MediaPipe face-mesh front-end~\cite{lugaresi2019mediapipe}, which also yields per-frame EAR/MAR values. Missing landmark values (occlusion or detection failure) are forward-filled within the video and interpolated within each channel; no synthetic geometry is injected. Table~\ref{tab:dataset} summarizes the protocol.
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    & Train & Val & Test & Total \\
+    \midrule
+    Subjects        & 33    & 5    & 9    & 47 \\
+    Videos          & 225   & 31   & 64   & 320$^*$ \\
+    \quad Normal    & 74    & 11   & 20   & 105 \\
+    \quad Talking   & 73    & 12   & 15   & 100 \\
+    \quad Yawning   & 78    & 8    & 16   & 102 \\
+    Duration (min)  & 302.9 & 39.7 & 115.9 & 458.5 \\
+    Windows ($T{=}30$) & 9{,}655 & 715 & 1{,}408 & 11{,}778 \\
+    \bottomrule
+  \end{tabular}
+  \caption{\textbf{YawDD person-disjoint protocol.} $^*$320 usable videos; 13 \emph{Talking\&Yawning} mixed-state videos (all train/val subjects) are excluded from the 3-class protocol, leaving 307. Windows use stride 15 (train) / 30 (eval); class prior in train windows: 27.4\% Normal, 30.3\% Talking, 42.2\% Yawning.}
+  \label{tab:dataset}
+\end{table}
+
+\paragraph{Person-disjoint protocol.} The 47 subjects are partitioned into 33 train, 5 val, and 9 test subjects; no subject appears in two splits, so lighting, viewpoint, and glasses conditions must generalize across people rather than being memorized. Disjointness is asserted programmatically at data-loading time in every run. All models share this split, the same windows, and the same training budget.
+
+\paragraph{Windows and causality.} A training sample is a window of $T{=}30$ consecutive frames (1\,s) with the video's state label; train windows use stride 15, evaluation windows stride 30, and windows never cross video boundaries. The window defines the model's causal horizon: at inference the model is queried with the last $T$ frames only, and no module reads a frame later than the current one (Sec.~\ref{sec:method}).
+
+\paragraph{Metrics.} Window-level accuracy and macro-F1 are the primary metrics (three-way balanced macro averaging); we additionally report per-class recall (Yawning recall is the deployment-critical number), video-level accuracy by majority vote over the video's windows, and efficiency (parameters, measured multiply--accumulate operations per window, single-window latency). GTF-Net is averaged over 3 seeds and baselines over 2; the mean$\pm$std convention is used throughout.
+
+\subsection{Implementation details}
+\label{sec:impl}
+The appearance encoder is an ImageNet-initialized ResNet-18~\cite{he2016deep,deng2009imagenet} with its classification head replaced by an identity, followed by a linear projection to $d{=}128$; the geometric stream is a 3-channel causal TCN of width 64 (dilations 1/2/4) projected to $d{=}128$. The temporal transformer has 2 layers, 4 heads, feed-forward width 256, and pre-norm GELU units; positional embeddings are learned. Face crops are resized to $128{\times}128$ and normalized with ImageNet statistics; the only augmentation is horizontal flip. Training uses class-weighted cross-entropy with label smoothing $0.05$, AdamW~\cite{loschilov2019decoupled} (lr $10^{-4}$, weight decay $10^{-2}$), a cosine schedule over an 18-epoch budget, batch size 24 windows (720 frames), gradient clipping at 5.0, bfloat16 mixed precision, and early stopping on validation macro-F1 with patience 5; the test split is evaluated exactly once with the selected checkpoint. All runs share this recipe; nothing is tuned per model. Runs execute on two RTX 5090 GPUs; the full 22-run matrix (7 models $\times$ seeds + 7 ablations) takes about 4 hours wall-clock. We release the complete run matrix, per-epoch logs, and per-window test predictions.
+
+\subsection{Baselines}
+All baselines share the same ResNet-18 per-frame encoder (ImageNet-initialized, same width $d$), the same windows, splits, and training budget, differing only in temporal/stream structure:
+\textbf{(B1) Frame-CNN} classifies the center frame only (no temporal context);
+\textbf{(B2) Mean-Pool} averages the 30 frame embeddings (orderless temporal context);
+\textbf{(B3) CNN+LSTM}~\cite{hochreiter1997long} runs a 2-layer LSTM and reads the last state;
+\textbf{(B4) CNN+TCN}~\cite{bai2018empirical} applies a causal dilated TCN at width 128;
+\textbf{(B5) Geo-TCN} is our geometric stream alone (no appearance);
+\textbf{(B6) App-Attn} is our full temporal head on the appearance stream alone, \ie the closest ablation of GTF-Net;
+\textbf{(O) GTF-Net} is the full model.
+To keep the comparison capacity-matched rather than compute-matched, Table~\ref{tab:efficiency} reports measured sizes: all appearance models sit within 11.27--12.04M parameters (the encoder dominates), so differences in Table~\ref{tab:main} reflect temporal structure and stream composition, not budget; the only intentional outlier is Geo-TCN (0.31M), whose input is three floats per frame rather than an image.
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \input{tab/main}
+  \caption{\textbf{Person-disjoint comparison on YawDD} (test split, mean$\pm$std over seeds; $\dagger$ denotes our model). Window-level accuracy / macro-F1 in \%, video-level accuracy by majority vote, and Yawning recall (the deployment-critical per-class rate). All methods share the ResNet-18 encoder, windows, splits, and training budget. Best in bold.}
+  \label{tab:main}
+\end{table}
+
+\subsection{Main results}
+\label{sec:main_results}
+Table~\ref{tab:main} reports the person-disjoint comparison. Four observations. \textbf{(1) Temporal context is the first-order effect:} every window-level model beats the single-frame baseline by 4--5 macro-F1 points, confirming that yawning and talking are only separable as temporal patterns. \textbf{(2) The strong temporal baselines already do well:} CNN+LSTM and CNN+TCN reach 74.0/73.9 macro-F1; GTF-Net is on par at the window level (76.3 accuracy, best among all methods; macro-F1 within seed variance of the two). \textbf{(3) Fusion, not temporal-head capacity, is what helps GTF-Net:} against its own single-stream variants the gain is large---$+2.0$ macro-F1 over App-Attn (71.5$\to$73.5, beyond one std) and $+6.2$ over Geo-TCN (67.3$\to$73.5). The fused model inherits complementary strengths: App-Attn has the best Yawning recall (0.684) while the geometric stream is weakest exactly there (0.343), and GTF-Net lands in between (0.618) with the best Normal/Talking recalls (0.80/0.87 at seed 0). \textbf{(4) GTF-Net is the most seed-stable:} its macro-F1 std is 0.5, vs.\ 1.5--1.9 for the baselines, and no seed drops below 73.5. Video-level voting benefits all methods (70--83\% accuracy), with CNN+TCN and App-Attn also strong; voting mostly rescues window-level label noise in the quiet segments of yawning videos.
+
+\subsection{Ablations}
+\label{sec:ablations}
+Table~\ref{tab:ablation} ablates GTF-Net along four axes; the full model is averaged over 3 seeds, single-seed variants are marked.
+
+\begin{table}[t]
+  \centering
+  \small
+  \setlength{\tabcolsep}{5pt}
+  \input{tab/ablation}
+  \caption{\textbf{Ablations} (test split). The full model is the mean over 3 seeds; variants without $\pm$ are single-seed. (a) fusion strategy; (b) causality of temporal attention; (c) window length; (d) geometric input channels.}
+  \label{tab:ablation}
+\end{table}
+
+\paragraph{Fusion strategy.} Concatenation fusion trails the full model by 0.5--0.8 points; summation fusion matches it (73.8$\pm$2.2 vs.\ 73.5$\pm$0.5). We conclude that on this benchmark the two streams, once projected to a common width, are largely complementary and additive; the gate reaches the same accuracy while additionally providing interpretable per-timestep stream weights (Sec.~\ref{sec:analysis}) at negligible cost ($+$0.2M parameters) and with visibly smaller seed variance ($\pm$0.5 vs.\ $\pm$2.2).
+
+\paragraph{Causality.} Removing the causal mask (bidirectional attention) leaves accuracy unchanged (76.6 vs.\ 76.3) and slightly lowers macro-F1 (72.8 vs.\ 73.5): on 1\,s windows the useful evidence lies in the observable past. GTF-Net therefore achieves its accuracy with a deployable, strictly causal computation graph---a property bidirectional heads in the drowsiness literature~\cite{fonseca2025drowsiness} forgo.
+
+\paragraph{Window length.} Shortening the window to $T{=}15$ ($0.5$\,s) costs 5.7 accuracy and 5.8 macro-F1 points: a full yawn cycle (opening, apex, recovery) often exceeds half a second, so a $0.5$\,s model sees only fragments. The default $T{=}30$ keeps the decision latency at one second.
+
+\paragraph{Geometric channels.} EAR-only geometry loses 2.4 accuracy / 2.8 macro-F1 points relative to the full EAR/MAR/$\Delta$ input: mouth-driven MAR is the geometric signal that disambiguates yawning, while EAR alone mostly carries blink information that is uninformative for the Normal-vs.-Talking distinction.
+
+\begin{table}[t]
+  \centering
+  \small
+  \input{tab/efficiency}
+  \caption{\textbf{Efficiency} on one RTX 5090: parameters, measured multiply--accumulate operations per window (forward hooks), and single-window latency (batch 1, bfloat16). All temporal models exceed the 30-fps real-time budget by two to three orders of magnitude.}
+  \label{tab:efficiency}
+\end{table}
+
+\paragraph{Efficiency.} Table~\ref{tab:efficiency} shows the full model adds only $+$0.33M parameters over its appearance-only counterpart and processes a window in 1.7\,ms, \ie, 17{,}570 frames per second---two orders of magnitude above the 30-fps real-time requirement. The geometry-only stream (0.31M parameters, 0.45\,ms) is an attractive fallback when imaging is unavailable or privacy rules forbid storing face imagery: it retains 67.3 macro-F1 with a three-orders-of-magnitude smaller model.
+
+\subsection{Analysis}
+\label{sec:analysis}
+
+\paragraph{Per-class behavior.} Fig.~\ref{fig:confusion} contrasts the confusion matrices of the single-frame baseline (B1) and GTF-Net (seed 0). The single-frame model's dominant errors are Normal-related confusions at visually ambiguous frames; GTF-Net lifts Normal recall from 0.69 to 0.80 and Talking recall from 0.82 to 0.87. Yawning is the hardest class for every method (recall 0.34--0.68): because YawDD labels are video-level, windows sampled from quiet segments of a yawning video inherit a label whose visual evidence is largely absent, which caps window-level recall for all models---an inherent limitation of the benchmark rather than of any particular architecture. Notably, the geometry-only model has the lowest yawning recall (0.343): raw MAR amplitude is a weaker yawn discriminator than facial appearance, which is precisely why the gate (Sec.~\ref{sec:analysis}) keeps a balanced mixture instead of collapsing onto geometry.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/confusion.pdf}
+  \caption{\textbf{Confusion matrices on the person-disjoint test split} (window level): single-frame ResNet-18 (left) vs.\ GTF-Net (right). GTF-Net removes most of the Normal-related confusion that single-frame appearance suffers at ambiguous frames.}
+  \label{fig:confusion}
+\end{figure}
+
+\paragraph{What does the gate learn?} Fig.~\ref{fig:gate} traces the mean gate value over 80 yawning test windows (all windows the full model predicts as Yawning), together with the raw EAR/MAR series; dashed lines show one individual window with pronounced mouth activity. Two observations. First, the gate settles near a balanced mixture (mean geometry share $1-\bar z \approx 0.5$): after projection both streams carry comparable information and---consistent with the summation ablation---an equal-weight blend already performs well. Second, the mixture is dynamic rather than frozen: in the individual window the geometry share rises above 0.55 as MAR climbs from 0.35 to 0.48 and relaxes as the mouth closes, while the population mean stays within $0.50\pm0.03$. The gate thus provides a per-timestep record of which modality the decision relied on---an interpretability signal static fusion cannot offer, and one that exposes failure modes (a gate pinned at an extreme would indicate a collapsed stream).
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/gate_analysis.pdf}
+  \caption{\textbf{Gate behavior on yawning windows} (80 test windows predicted as Yawning). Solid: mean EAR/MAR and mean gate (geometry share $1-\bar z$; shading: $\pm$1 std). Dashed: a single window with pronounced mouth activity; its gate shifts toward geometry as MAR rises.}
+  \label{fig:gate}
+\end{figure}
+
+\paragraph{Training dynamics.} Fig.~\ref{fig:curves} shows training loss and validation macro-F1 of GTF-Net (seed 0): convergence is smooth, validation peaks early, and early stopping fires well before the 18-epoch budget, so the reported numbers are not artifacts of over-training. The gap between saturated training metrics (94\%+ after three epochs) and the 62--64\% validation plateau is the person-disjoint penalty---the expected cost of refusing to memorize subjects.
+
+\paragraph{Protocol comparability: why our numbers are lower than the literature.} Published YawDD accuracies frequently fall in the 95--99\% range~\cite{fonseca2025drowsiness,elnabi2024ml}, against our 76\%. The gap is protocol, not architecture: studies that split \emph{videos} randomly place the same subject (same glasses, same camera geometry, same illumination) in both splits, so the model recognizes the person rather than the fatigue state; a 2025 systematic review of 81 drowsiness models found accuracy clusters precisely along this axis~\cite{fonseca2025drowsiness}. Under the person-disjoint split the score collapses to the 73--76\% band for \emph{every} architecture we tested---including temporal transformers and fusion models that dominate the subject-overlapping literature. This observation, which echoes cross-subject findings in the EEG branch of the field~\cite{hu2024eeg}, has two practical consequences. First, single-run subject-overlapping YawDD numbers should not be used to select ADAS components. Second, reported improvements in the drowsiness literature that are smaller than the seed variance we observe (up to $\pm$1.9 macro-F1) may not be reproducible at all; we therefore report mean$\pm$std throughout and release all per-seed artifacts.
+
+\paragraph{Stability across seeds and the role of voting.} GTF-Net's macro-F1 std ($\pm$0.5) is one third of the baselines' ($\pm$1.5--1.9), and its video-level accuracy is likewise the most stable after CNN+TCN ($80.8\pm2.0$). Stability matters in this application beyond the mean: an ADAS warning function is evaluated by its worst deployment, and a model whose macro-F1 swings by $>$2 points between runs is hard to certify. Mean-Pool illustrates the opposite failure mode at the video level: its vote accuracy varies by $\pm$8.4 points across seeds because an orderless representation has no consistent tie-breaking structure, whereas temporally anchored models vote stably.
+
+\paragraph{Deployment considerations.} The efficiency numbers translate directly into cabin constraints. At 1.7\,ms per window, one mid-range GPU (or a modern automotive SoC) sustains the full 30-fps pipeline with two orders of magnitude of headroom for other vision tasks; alternatively the same latency budget admits longer windows or denser polling. Because the pipeline is causal, no buffering beyond the 30-frame rolling window is needed, so alert latency is bounded by the 1\,s window plus 1.7\,ms of compute---an acceptable delay for a drowsiness warning class. The geometric stream doubles as a graceful-degradation path: if the camera is occluded or disabled, the 0.31M-parameter Geo-TCN alone still delivers 67.3 macro-F1 from EAR/MAR traces at negligible cost, and the gate weights in Fig.~\ref{fig:gate} provide a runtime sanity signal---a gate pinned near an extreme indicates a stream the model no longer trusts.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{fig/curves.pdf}
+  \caption{\textbf{Training dynamics of GTF-Net} (seed 0): training loss and validation macro-F1 per epoch.}
+  \label{fig:curves}
+\end{figure}

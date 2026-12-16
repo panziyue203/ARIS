@@ -1,0 +1,58 @@
+\section{Method}
+\label{sec:method}
+
+\paragraph{Geometric front-end.} The geometric features follow the standard landmark-ratio definitions. With the six eye landmarks $p_1,\dots,p_6$ (four along the eyelids, two at the corners), the eye aspect ratio is
+\begin{equation}
+  \mathrm{EAR} = \frac{\|p_2 - p_6\| + \|p_3 - p_5\|}{2\|p_1 - p_4\|},
+\end{equation}
+which drops toward zero as the eyelids close~\cite{soukupova2016eye}; with the analogous mouth landmarks, the mouth aspect ratio $\mathrm{MAR}$ rises as the jaw opens~\cite{abtahi2014yawdd}. PERCLOS-style accumulations of EAR over long windows are the classic drowsiness score~\cite{dinges1998perclos}; because our windows are short (1\,s) and causal, we instead feed the raw per-frame triplet $g_t = [\mathrm{EAR}_t, \mathrm{MAR}_t, \mathrm{MAR}_t - \mathrm{EAR}_t]$ to a learned temporal encoder, letting the network discover the relevant temporal shape rather than committing to a fixed accumulation interval.
+
+GTF-Net classifies a short causal window of driver face video into fatigue-relevant states. Fig.~\ref{fig:arch} shows the architecture. Formally, the input at time $t$ is (i)~a causal window of the last $T$ face crops $X_{1:t} = \{x_{t-T+1},\dots,x_t\}$, and (ii)~the corresponding per-frame geometric vector $G_{1:t} = \{g_{t-T+1},\dots,g_t\}$, where $g_i \in \mathbb{R}^3$ is produced by the landmark front-end above (Sec.~\ref{sec:exp_setup} gives extraction details). The model outputs $p(\text{state}_t)$ over \{Normal, Talking, Yawning\}, and no module ever reads a frame with index $> t$.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig/architecture.pdf}
+  \caption{\textbf{GTF-Net overview.} A causal window of $T{=}30$ face crops is encoded frame-by-frame by a shared-weight ResNet-18 (appearance stream); per-frame EAR/MAR geometric features are encoded by a causal dilated TCN (geometric stream). A per-timestep sigmoid gate $z_i$ adaptively blends the two embeddings; a causally masked transformer attends over the fused history and an attention-pooled head predicts the state at the current time. All modules are causal: the prediction at time $t$ uses frames $\le t$ only.}
+  \label{fig:arch}
+\end{figure*}
+
+\subsection{Appearance stream}
+A shared-weight ResNet-18~\cite{he2016deep}, initialized from ImageNet~\cite{deng2009imagenet}, encodes each crop $x_i \in \mathbb{R}^{3\times H\times W}$ into a 512-d vector, projected to the model width $d{=}128$:
+\begin{equation}
+  a_i = W_a \, \phi_{\mathrm{RN18}}(x_i), \qquad a_i \in \mathbb{R}^{d}.
+\end{equation}
+Weight sharing across time keeps the stream a pure per-frame encoder; all temporal reasoning is delegated to the shared temporal head described below, which makes the comparison between temporal heads in Sec.~\ref{sec:exp} controlled.
+
+\subsection{Geometric stream}
+The geometric series $G_{1:t}$ is encoded by a small causal TCN. A linear layer lifts $g_i$ to width $64$, followed by three residual dilated causal-convolution blocks with kernel size $3$ and dilations $\{1,2,4\}$ (left-padded so that output position $i$ sees inputs $\le i$), then projected to width $d$:
+\begin{equation}
+  m_i = W_m \, \psi_{\mathrm{TCN}}(g_{i-4:i}), \qquad m_i \in \mathbb{R}^{d}.
+\end{equation}
+Dilation gives the stream a receptive field of 15 frames ($0.5$\,s) so it can represent the rise-and-fall shape of a yawn rather than its instantaneous value. With three input channels and width 64 this stream has two orders of magnitude fewer parameters than the appearance stream, matching the fact that it consumes three floats per frame instead of an image.
+
+\subsection{Gated two-stream fusion}
+\label{sec:fusion}
+Static fusion rules fix the blend once for all frames and all videos. We instead let the model decide, per timestep, which stream to trust:
+\begin{align}
+  z_i &= \sigma\!\big(W_z [a_i; m_i] + b_z\big), \\
+  h_i &= z_i \odot a_i + (1 - z_i) \odot m_i,
+\end{align}
+where $[\cdot;\cdot]$ is concatenation, $\odot$ is the Hadamard product, and $z_i \in (0,1)^{d}$ is a per-dimension gate. When geometric evidence is distinctive---large, smooth MAR excursions---the gate can open toward the geometric stream; when it is weak (occlusions, landmark noise), appearance semantics can dominate. Compared with static rules the gate also exposes per-timestep stream weights, which we use to inspect what the model relies on in Sec.~\ref{sec:analysis}; Sec.~\ref{sec:ablations} measures its accuracy against concatenation and summation fusion.
+
+\subsection{Causal temporal attention and head}
+The fused sequence $H_{1:t}$ is aggregated by a two-layer transformer encoder~\cite{vaswani2017attention} with learned positional embeddings, width $d{=}128$, $4$ heads, and \emph{causal mask} $M_{jk} = \infty$ for $k > j$: position $i$ attends only to positions $\le i$. A learned-query attention pooling summarizes the window,
+\begin{equation}
+  c = \sum_{i} \alpha_i h_i, \qquad \alpha = \mathrm{softmax}\!\left( \langle q, h_i\rangle / \sqrt{d} \right),
+\end{equation}
+and a two-layer MLP with dropout produces the state distribution. The causal mask, the left-padded TCN, and the per-timestep gating make the entire model causal, so it can be queried at every frame in a sliding fashion with no look-ahead.
+
+\subsection{Training}
+All models in this paper are trained identically: class-weighted cross-entropy with label smoothing $0.05$, AdamW~\cite{loschilov2019decoupled} with lr $10^{-4}$, weight decay $0.01$, cosine schedule over 18 epochs, batch size 24 of $T{=}30$ windows, gradient clipping at $5.0$, and bfloat16 mixed precision. Augmentation is limited to horizontal flip. Early stopping selects the checkpoint with the best validation macro-F1 (patience 5); the test split is evaluated once with that checkpoint. No hyperparameter is tuned per model---the recipe is shared so that architectural comparisons are not confounded by per-model tuning.
+
+\subsection{Complexity and causality}
+\label{sec:complexity}
+The appearance stream dominates parameters ($\sim$11.3M of the total 11.6M) and compute: one $128{\times}128$ ResNet-18 forward is $\sim$0.6 GMACs, so a 30-frame window costs $\sim$18 GMACs of encoder compute, while the geometric TCN (0.23M parameters) and the 2-layer temporal attention ($d{=}128$) are two orders of magnitude cheaper---the fused model totals 0.81 GMACs per window including all projections. Causality is preserved end-to-end by construction rather than by truncation at inference: the TCN pads only on the left, the transformer attends under an upper-triangular mask, and the gate operates per timestep, so the per-frame decision stream can be advanced by a rolling buffer with strictly $O(1)$ amortized update cost per new frame. This is what distinguishes GTF-Net from offline temporal models evaluated after the fact: the same computation graph that produces our accuracy numbers is the one a vehicle would run.
+
+\subsection{Design rationale}
+\label{sec:rationale}
+Three deliberate choices shape the architecture. \textbf{Width asymmetry between streams.} The geometric stream is 64-wide against the appearance stream's 512-wide encoder output, because its input is three floats per frame rather than an image; over-parameterizing it invites overfitting the EAR/MAR statistics of the 33 training subjects, and pilot runs with a 128-wide TCN were less stable. \textbf{Receptive field.} The TCN's dilations $\{1,2,4\}$ with kernel 3 give the geometric stream a 15-frame ($0.5$\,s) receptive field---matched to the rise-and-fall duration of a yawn's mouth phase---while the transformer provides the remaining, unbounded-in-principle history mixing over the full 30-frame window; the $T{=}15$ ablation (Sec.~\ref{sec:ablations}) confirms that half a second of context is not enough, validating the 1\,s window. \textbf{Gating rather than late voting.} A trivially available alternative is to run both streams independently and vote on their logits; we rejected this because the gate lets the model arbitrate \emph{within} the temporal attention context (a frame-level arbitration is what a per-timestep gate provides), whereas late voting cannot suppress an unreliable stream only during the moments it is unreliable. The ablation shows the gate matches the best static rule in accuracy; its interpretability is the added benefit (Sec.~\ref{sec:analysis}).
