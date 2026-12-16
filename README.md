@@ -12,6 +12,7 @@ camera-ready format.
 - **Paper source:** [`paper/main.tex`](paper/main.tex)
 - **Training and evaluation code:** [`gtfnet/`](gtfnet/)
 - **Complete run results:** [`results/`](results/)
+- **Complete server results bundle (818 MB):** [GitHub Release `results-v1`](https://github.com/panziyue203/ARIS/releases/tag/results-v1)
 - **Figure and table generation scripts:** [`analysis/`](analysis/)
 
 ## Repository layout
@@ -21,7 +22,7 @@ camera-ready format.
 | `paper/` | CVPR 2026 LaTeX source, vector figures, tables, bibliography, and compiled 12-page PDF |
 | `gtfnet/src/` | GTF-Net, all baseline models, dataset pipeline, training engine, gate analysis, and efficiency benchmark |
 | `gtfnet/scripts/` | Two-GPU experiment scripts for the main comparison and ablations |
-| `results/` | Per-run metrics, per-epoch histories, confusion matrices, gate analysis, and efficiency measurements |
+| `results/` | Compact flat metrics, per-epoch histories, confusion matrices, gate analysis, and efficiency measurements; complete per-run directories with predictions and checkpoints are in the `results-v1` Release |
 | `analysis/` | Scripts that regenerate the architecture figure, plots, tables, and summary JSON from `results/` |
 | `idea-stage/` and `refine-logs/` | ARIS research proposal, experiment plan, and refinement documents |
 | `cvpr_template/` | Official CVPR 2026 LaTeX author-kit snapshot |
@@ -101,7 +102,19 @@ cd paper
 latexmk -pdf main.tex
 ```
 
-The gate-behavior analysis is produced from the trained GTF-Net checkpoint:
+The compact `results/*.json` and `results/*_history.jsonl` files are sufficient
+to regenerate all paper tables and plots. To rerun gate analysis or inspect the
+raw server artifacts, download
+[`gtfnet-server-results.tar.gz`](https://github.com/panziyue203/ARIS/releases/download/results-v1/gtfnet-server-results.tar.gz)
+and extract it from the repository root:
+
+```bash
+tar -xzf gtfnet-server-results.tar.gz
+```
+
+This restores the 22 complete per-run directories—including `metrics.json`,
+`history.jsonl`, `test_predictions.csv`, and `best.pt`—together with the
+training logs. The gate-behavior analysis can then be produced with:
 
 ```bash
 python3 gtfnet/src/analyze_gates.py \
@@ -119,6 +132,8 @@ python3 gtfnet/src/analyze_gates.py \
   dimensions correctly. Parameter counts, latency, and FPS are retained.
 - All main-table numbers are generated from `results/*.json`; they are not
   manually copied.
+- The complete server bundle has SHA-256
+  `950a319b763e53e4a3511ddc61d0072bfb260c8ef623b6f16a26abd43dd2716a`.
 
 ## License
 
