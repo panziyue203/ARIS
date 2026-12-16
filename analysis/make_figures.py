@@ -6,6 +6,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.gridspec import GridSpec
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -40,19 +41,33 @@ def curves():
     plt.close(fig)
 
 
-def _cm(ax, cm, title):
+def _cm(ax, cm, title, show_y_labels=True):
     cm = np.array(cm, dtype=float)
     cm = cm / cm.sum(1, keepdims=True)
-    im = ax.imshow(cm, cmap="Blues", vmin=0, vmax=1)
-    ax.set_xticks(range(3), CLASSES, rotation=30, fontsize=7)
-    ax.set_yticks(range(3), CLASSES, fontsize=7)
-    ax.set_title(title, fontsize=8)
+    im = ax.imshow(cm, cmap="Blues", vmin=0, vmax=1, aspect="equal")
+    ax.set_xticks(range(3), CLASSES, rotation=25, ha="right", fontsize=6.8)
+    ax.set_yticks(range(3))
+    if show_y_labels:
+        ax.set_yticklabels(CLASSES, fontsize=6.8)
+        ax.set_ylabel("True label", fontsize=7.4)
+    else:
+        ax.set_yticklabels([])
+    ax.tick_params(length=0, pad=2)
+    ax.set_xlabel("Predicted label", fontsize=7.4, labelpad=4.5)
+    ax.set_title(title, fontsize=8.1, pad=5, fontweight="bold")
     for i in range(3):
         for j in range(3):
-            ax.text(j, i, "%.1f" % (100 * cm[i, j]),
-                    ha="center", va="center", fontsize=7,
-                    color="white" if cm[i, j] > 0.5 else "black")
-    ax.set_ylabel("true", fontsize=8)
+            ax.text(
+                j,
+                i,
+                "%.1f" % (100 * cm[i, j]),
+                ha="center",
+                va="center",
+                fontsize=7.0,
+                color="white" if cm[i, j] > 0.52 else "#15202B",
+            )
+    for spine in ax.spines.values():
+        spine.set_visible(False)
     return im
 
 
@@ -63,11 +78,32 @@ def confusion():
         return
     d1 = json.load(open(p1))["test"]["confusion"]
     d2 = json.load(open(p2))["test"]["confusion"]
-    fig, axes = plt.subplots(1, 2, figsize=(4.8, 2.3), dpi=300)
+    plt.rcParams.update({"pdf.fonttype": 42, "ps.fonttype": 42})
+    fig = plt.figure(figsize=(4.55, 2.38), dpi=300)
+    gs = GridSpec(
+        1,
+        3,
+        figure=fig,
+        width_ratios=[1.0, 1.0, 0.048],
+        wspace=0.045,
+        left=0.072,
+        right=0.976,
+        bottom=0.285,
+        top=0.875,
+    )
+    axes = [fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])]
+    cax = fig.add_subplot(gs[0, 2])
     _cm(axes[0], d1, "Frame-CNN (B1)")
-    im = _cm(axes[1], d2, "GTF-Net (ours)")
-    fig.colorbar(im, ax=axes, fraction=0.046, pad=0.04)
-    fig.savefig(os.path.join(FIG, "confusion.pdf"), bbox_inches="tight")
+    im = _cm(axes[1], d2, "GTF-Net (ours)", show_y_labels=False)
+    colorbar = fig.colorbar(im, cax=cax, ticks=[0, 0.25, 0.5, 0.75, 1.0])
+    colorbar.ax.tick_params(labelsize=6.0, length=2, pad=1)
+    colorbar.outline.set_linewidth(0.5)
+    fig.savefig(
+        os.path.join(FIG, "confusion.pdf"),
+        bbox_inches="tight",
+        pad_inches=0.02,
+        facecolor="white",
+    )
     plt.close(fig)
 
 
@@ -94,7 +130,17 @@ def gate():
             label="MAR (single window)")
     ax.plot(x, ear, color="#4C72B0", lw=1.6, label="EAR (mean)")
     ax.set_ylabel("value")
-    ax.legend(fontsize=6.5, loc="upper right", frameon=False, ncol=1)
+    ax.legend(
+        fontsize=6.2,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.02),
+        frameon=False,
+        ncol=3,
+        handlelength=1.5,
+        handletextpad=0.4,
+        columnspacing=0.8,
+        borderaxespad=0,
+    )
     ax.grid(alpha=0.3, ls="--")
     ax = axes[1]
     ax.plot(x, z, color="#55A868", lw=1.8, label="gate: geometry share (mean)")
@@ -107,7 +153,7 @@ def gate():
     ax.set_ylabel("gate $1-\\bar z$")
     ax.legend(fontsize=6.5, loc="upper right", frameon=False)
     ax.grid(alpha=0.3, ls="--")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0.0, 0.0, 1.0, 0.94))
     fig.savefig(os.path.join(FIG, "gate_analysis.pdf"), bbox_inches="tight")
     plt.close(fig)
 
